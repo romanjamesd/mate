@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [lints.clippy]
-uninlined-format-args = "allow"
+uninlined_format_args = "allow"
 
 [[bin]]
 name = "mate"
@@ -15,7 +15,7 @@ name = "chess_message_wire"
 path = "tests/integration/chess_message_wire.rs"
 
 [dependencies]
-ed25519-dalek = "2.0"
+ed25519-dalek = "3.0"
 rand = "0.8"
 base64 = "0.21"
 serde = { version = "1.0", features = ["derive"] }
@@ -30,7 +30,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 hex = "0.4"
 directories = "5.0"
 thiserror = "1.0"
-rusqlite = { version = "0.30", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 uuid = { version = "1.17", features = ["v4", "serde"] }
 sha2 = "0.10.9"
 regex = "1.10"

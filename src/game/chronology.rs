@@ -1,7 +1,7 @@
 //! Atomic, authoritative persistence for local and authenticated opponent moves.
 
 use crate::chess::{ChessError, Color, Move as ChessMove};
-use crate::game::{rebuild_chronology, ChronologyError};
+use crate::game::{rebuild_chronology, ChronologyError, GameOutcome};
 use crate::messages::chess::{hash_board_state, validate_move_message, Move, ValidationError};
 use crate::storage::{Database, GameStatus, PlayerColor, StorageError};
 
@@ -14,7 +14,7 @@ pub enum MoveActor<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitOutcome {
-    Committed,
+    Committed { outcome: Option<GameOutcome> },
     AlreadyCommitted,
 }
 
@@ -32,12 +32,20 @@ pub enum MoveCommitError {
     Conflict { ply: u32 },
     #[error("game is not active (status: {0:?})")]
     NotActive(GameStatus),
+    #[error("game is over: {0}")]
+    GameOver(GameOutcome),
     #[error("missing predecessor: expected ply {expected}, got {got}")]
     Gap { expected: u32, got: u32 },
     #[error("wrong turn: expected {expected:?}")]
     WrongTurn { expected: Color },
     #[error("failed to apply move: {0}")]
     Apply(#[source] ChessError),
+    #[error("illegal move {notation}: {source}")]
+    Illegal {
+        notation: String,
+        #[source]
+        source: ChessError,
+    },
     #[error("board state hash mismatch")]
     HashMismatch,
     #[error("move sequence exhausted")]
@@ -58,9 +66,11 @@ impl MoveCommitError {
             Self::NotOpponent => "peer is not the game opponent".into(),
             Self::Conflict { ply } => format!("move conflict at ply {ply}"),
             Self::NotActive(status) => format!("game is not active (status: {status:?})"),
+            Self::GameOver(_) => "game is over".into(),
             Self::Gap { expected, got } => format!("ply gap: expected {expected}, got {got}"),
             Self::WrongTurn { .. } => "not your turn".into(),
             Self::Apply(_) => "failed to apply move".into(),
+            Self::Illegal { notation, .. } => format!("illegal move {notation}"),
             Self::HashMismatch => "board hash mismatch".into(),
             Self::SequenceExhausted => "move sequence exhausted".into(),
             Self::CorruptHistory(_) => "stored move history is invalid".into(),
@@ -113,7 +123,12 @@ pub fn commit_move(
                     if serde_json::from_str::<Move>(&row.content).ok().as_ref() == Some(mv)
                         && row.sender_peer_id == sender
                     {
-                        return Ok((CommitOutcome::AlreadyCommitted, sender, signature));
+                        return Ok((
+                            CommitOutcome::AlreadyCommitted,
+                            sender,
+                            signature,
+                            local_color,
+                        ));
                     }
                     return Err(MoveCommitError::Conflict { ply: mv.ply });
                 }
@@ -123,6 +138,9 @@ pub fn commit_move(
                 let rows = Database::get_moves_for_game_on(tx, target_game_id)?;
                 let mut chronology = rebuild_chronology(target_game_id, &rows)
                     .map_err(MoveCommitError::CorruptHistory)?;
+                if let Some(outcome) = chronology.outcome() {
+                    return Err(MoveCommitError::GameOver(outcome));
+                }
                 let expected = chronology
                     .next_ply()
                     .map_err(|_| MoveCommitError::SequenceExhausted)?;
@@ -148,28 +166,46 @@ pub fn commit_move(
                 }
                 let chess_move = ChessMove::from_str_with_color(&mv.chess_move, active)
                     .map_err(MoveCommitError::Apply)?;
-                chronology
-                    .board
-                    .make_move(chess_move)
-                    .map_err(MoveCommitError::Apply)?;
+                chronology.board.make_move(chess_move).map_err(|source| {
+                    MoveCommitError::Illegal {
+                        notation: mv.chess_move.trim().to_owned(),
+                        source,
+                    }
+                })?;
                 if hash_board_state(&chronology.board) != mv.board_state_hash {
                     return Err(MoveCommitError::HashMismatch);
                 }
-                Ok((CommitOutcome::Committed, sender, signature))
+                chronology
+                    .repetition_keys
+                    .push(chronology.board.repetition_key());
+                Ok((
+                    CommitOutcome::Committed {
+                        outcome: chronology.outcome(),
+                    },
+                    sender,
+                    signature,
+                    local_color,
+                ))
             })();
-            let (outcome, sender, signature) = match validated {
+            let (commit, sender, signature, local_color) = match validated {
                 Ok(value) => value,
                 // Storage errors must reach the transaction helper for rollback
                 // and lock classification, including errors during validation.
                 Err(MoveCommitError::Storage(error)) => return Err(error),
                 Err(domain) => return Ok(Err(domain)),
             };
-            if outcome == CommitOutcome::Committed {
+            if let CommitOutcome::Committed { outcome } = commit {
                 Database::insert_move_on(tx, mv, signature, sender)?;
                 Database::touch_game_on(tx, target_game_id)?;
-                // Future game-end detection and updates belong inside this tx.
+                if let Some(outcome) = outcome {
+                    Database::update_game_result_on(
+                        tx,
+                        target_game_id,
+                        outcome.result_for(local_color),
+                    )?;
+                }
             }
-            Ok(Ok(outcome))
+            Ok(Ok(commit))
         });
         match result {
             Err(StorageError::DatabaseLocked { .. }) if attempt < 2 => {
@@ -343,7 +379,7 @@ mod tests {
             let first = next(&db, &game.id, "e2e4");
             assert_eq!(
                 commit_move(&db, &game.id, &first, actor).unwrap(),
-                CommitOutcome::Committed
+                CommitOutcome::Committed { outcome: None }
             );
             let before = snapshot(&db, &game.id);
             assert_eq!(
@@ -461,7 +497,7 @@ mod tests {
         bad.chess_move = "e3e4".into();
         assert!(matches!(
             unchanged(&db, &game.id, || commit_move(&db, &game.id, &bad, local())),
-            MoveCommitError::Apply(_)
+            MoveCommitError::Illegal { .. }
         ));
         for status in [
             GameStatus::Pending,
@@ -644,7 +680,7 @@ mod tests {
                 };
                 assert_eq!(
                     commit_move(&db, &game.id, &mv, actor).unwrap(),
-                    CommitOutcome::Committed
+                    CommitOutcome::Committed { outcome: None }
                 );
                 let rows = db.get_moves_for_game(&game.id).unwrap();
                 assert_eq!(rows.len(), 1);
@@ -740,7 +776,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             commit_move(&db, &game.id, &mv, local()).unwrap(),
-            CommitOutcome::Committed
+            CommitOutcome::Committed { outcome: None }
         );
     }
 
@@ -784,7 +820,10 @@ mod tests {
                     assert_eq!(
                         results
                             .iter()
-                            .filter(|result| matches!(result, Ok(CommitOutcome::Committed)))
+                            .filter(|result| matches!(
+                                result,
+                                Ok(CommitOutcome::Committed { outcome: None })
+                            ))
                             .count(),
                         1
                     );
@@ -828,12 +867,15 @@ mod tests {
                 });
                 barrier.wait();
                 let result = commit_move(&other, &game.id, &inbound, opponent());
-                assert_eq!(local.join().unwrap(), CommitOutcome::Committed);
+                assert_eq!(
+                    local.join().unwrap(),
+                    CommitOutcome::Committed { outcome: None }
+                );
                 result
             });
             assert!(matches!(
                 remote_result,
-                Ok(CommitOutcome::Committed)
+                Ok(CommitOutcome::Committed { outcome: None })
                     | Err(MoveCommitError::Gap {
                         expected: 1,
                         got: 2
@@ -850,5 +892,21 @@ mod tests {
             assert_eq!(expected.to_fen(), board.to_fen());
             assert_ne!(expected.to_fen(), Board::new().to_fen());
         }
+    }
+
+    #[test]
+    fn failed_result_write_rolls_back_mating_move() {
+        let (_dir, db, _) = databases();
+        let id = game(&db, PlayerColor::White).id;
+        for (notation, actor) in [("f2f3", local()), ("e7e5", opponent()), ("g2g4", local())] {
+            commit_move(&db, &id, &next(&db, &id, notation), actor).unwrap();
+        }
+        db.with_connection(|conn| {
+            conn.execute_batch("CREATE TRIGGER fail_result BEFORE UPDATE OF result ON games BEGIN SELECT RAISE(ABORT, 'result failed'); END;")?;
+            Ok(())
+        }).unwrap();
+        let mv = next(&db, &id, "d8h4");
+        let err = unchanged(&db, &id, || commit_move(&db, &id, &mv, opponent()));
+        assert!(matches!(err, MoveCommitError::Storage(_)));
     }
 }

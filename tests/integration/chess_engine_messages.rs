@@ -853,16 +853,7 @@ async fn test_concurrent_game_message_processing() {
             let mut move_count = 0;
 
             for move_idx in 0..moves_per_game {
-                let move_str = if move_idx % 4 == 0 {
-                    "e2e4"
-                } else if move_idx % 4 == 1 {
-                    "e7e5"
-                } else if move_idx % 4 == 2 {
-                    "e4e2"
-                } else {
-                    "e5e7"
-                };
-
+                let move_str = ["g1f3", "g8f6", "f3g1", "f6g8"][move_idx % 4];
                 let chess_move = ChessMove::from_str(move_str).unwrap();
                 let mut target_board = board.clone();
                 target_board.make_move(chess_move).unwrap();
@@ -927,7 +918,7 @@ async fn test_memory_efficiency_large_sync_messages() {
     // Create very large move history (simulate long game)
     let large_history: Vec<ChessMove> = (0..500)
         .map(|i| {
-            let move_str = if i % 2 == 0 { "e2e4" } else { "e4e2" };
+            let move_str = ["g1f3", "g8f6", "f3g1", "f6g8"][i % 4];
             ChessMove::from_str(move_str).unwrap()
         })
         .collect();

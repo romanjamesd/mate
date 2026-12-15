@@ -72,10 +72,14 @@ async fn pending_messages(app: &App) -> usize {
 }
 
 async fn cli_move(dir: &TempDir, game_id: &str, notation: &str) -> std::process::Output {
+    cli_command(dir, &["move", notation, "--game-id", game_id]).await
+}
+
+async fn cli_command(dir: &TempDir, args: &[&str]) -> std::process::Output {
     timeout(
         Duration::from_secs(20),
         tokio::process::Command::new(env!("CARGO_BIN_EXE_mate"))
-            .args(["move", notation, "--game-id", game_id])
+            .args(args)
             .env("MATE_DATA_DIR", dir.path())
             .env("MATE_CONFIG_DIR", dir.path().join("config"))
             .env("RUST_LOG", "error")
@@ -646,7 +650,7 @@ async fn uncertain_delivery_converges_when_the_same_move_is_rerun() {
     assert_eq!(
         *outcomes.lock().unwrap(),
         vec![
-            mate::game::CommitOutcome::Committed,
+            mate::game::CommitOutcome::Committed { outcome: None },
             mate::game::CommitOutcome::AlreadyCommitted,
             mate::game::CommitOutcome::AlreadyCommitted,
         ]
@@ -1073,4 +1077,211 @@ async fn connection_write_failures_keep_their_wire_type() {
         ),
         "{error:?}"
     );
+}
+
+#[allow(dead_code)]
+#[path = "common/test_helpers.rs"]
+mod test_helpers;
+
+async fn cli_text(dir: &TempDir, args: &[&str]) -> String {
+    let output = cli_command(dir, args).await;
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[tokio::test]
+async fn cli_rules_illegal_move() {
+    let (app, dir) = test_app().await;
+    let id = seed_active_game(&app, "peer", "127.0.0.1:1");
+    let output = cli_move(&dir, &id, "g1g3").await;
+    assert_cli_failure_without_success(
+        &output,
+        "Illegal move 'g1g3': knight cannot move from g1 to g3",
+    );
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.lines().any(|line| ["e2e4", "e7e8q", "O-O", "O-O-O"]
+            .iter()
+            .all(|s| line.contains(s))),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn cli_rules_legal_moves() {
+    let (app, dir) = test_app().await;
+    let id = seed_active_game(&app, "peer", "127.0.0.1:1");
+    let board = cli_text(&dir, &["board", "--game-id", &id, "--legal"]).await;
+    let moves = board
+        .lines()
+        .find_map(|l| l.strip_prefix("Legal moves: "))
+        .unwrap();
+    assert_eq!(moves.split_whitespace().count(), 20);
+    assert!(moves.contains("e2e4"));
+}
+
+async fn acknowledged_line(line: &[&str], last: &str) -> (TempDir, String, String) {
+    let (app, dir) = test_app().await;
+    let opponent = Arc::new(Identity::generate().unwrap());
+    let (listener, address) = listener().await;
+    let id = seed_active_game(&app, opponent.peer_id().as_str(), &address);
+    test_helpers::play(&app.database, &id, line, app.peer_id());
+    let signer = opponent.clone();
+    let task = spawn_mock(
+        listener,
+        vec![serve(&opponent, move |mv| reply(&signer, ack_for(mv)))],
+    );
+    let text = cli_text(&dir, &["move", last, "--game-id", &id]).await;
+    mock_received(task).await;
+    (dir, id, text)
+}
+
+#[tokio::test]
+async fn cli_rules_check() {
+    let (dir, id, text) = acknowledged_line(&["e2e4", "f7f6"], "d1h5").await;
+    let board = cli_text(&dir, &["board", "--game-id", &id]).await;
+    let history = cli_text(&dir, &["history", "--game-id", &id]).await;
+    assert!(text.contains("Check!") && board.contains("Check!") && history.contains("d1h5+"));
+}
+
+#[tokio::test]
+async fn cli_rules_mate() {
+    let (dir, id, text) =
+        acknowledged_line(&["e2e4", "e7e5", "d1h5", "b8c6", "f1c4", "g8f6"], "h5f7").await;
+    let board = cli_text(&dir, &["board", "--game-id", &id]).await;
+    let history = cli_text(&dir, &["history", "--game-id", &id]).await;
+    assert!(text.contains("Capture.") && history.contains("h5f7#"));
+    for output in [text, board, history] {
+        assert!(
+            output.contains("Checkmate — you won!")
+                && !output.contains("Check!")
+                && !output.contains("Waiting for opponent")
+                && !output.contains("your turn"),
+            "{output}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cli_rules_draw() {
+    let mut line = vec!["e2e3"];
+    line.extend(["g8f6", "g1f3", "f6g8", "f3g1"].repeat(4));
+    let last = line.pop().unwrap();
+    let (dir, id, text) = acknowledged_line(&line, last).await;
+    for output in [
+        text,
+        cli_text(&dir, &["board", "--game-id", &id]).await,
+        cli_text(&dir, &["history", "--game-id", &id]).await,
+    ] {
+        assert!(
+            output.contains("Draw by fivefold repetition")
+                && !output.contains("Waiting for opponent"),
+            "{output}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cli_rules_loss() {
+    let (app, dir) = test_app().await;
+    let id = seed_active_game(&app, "peer", "127.0.0.1:1");
+    test_helpers::play(
+        &app.database,
+        &id,
+        &["f2f3", "e7e5", "g2g4", "d8h4"],
+        app.peer_id(),
+    );
+    for command in ["board", "history"] {
+        let text = cli_text(&dir, &[command, "--game-id", &id]).await;
+        assert!(text.contains("Checkmate — you lost"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn fools_mate_completes_both_peers_and_rejects_further_moves() {
+    use mate::network::Server;
+    use mate::storage::models::GameResult;
+
+    async fn start_peer(app: &App) -> (String, JoinHandle<()>) {
+        let db = Database::new_with_path(app.peer_id(), &app.database_path()).unwrap();
+        let server = Server::bind("127.0.0.1:0", app.identity.clone(), Arc::new(db))
+            .await
+            .unwrap();
+        let address = server.local_addr().unwrap().to_string();
+        let task = tokio::spawn(async move { server.run().await.unwrap() });
+        (address, task)
+    }
+
+    let (white, white_dir) = test_app().await;
+    let (black, black_dir) = test_app().await;
+    let (white_addr, white_server) = start_peer(&white).await;
+    let (black_addr, black_server) = start_peer(&black).await;
+    let id = seed_active_game(&white, black.peer_id(), &black_addr);
+    black
+        .database
+        .create_game_with_id(
+            id.clone(),
+            white.peer_id().to_string(),
+            PlayerColor::Black,
+            Some(serde_json::json!({ "dial_address": white_addr })),
+        )
+        .unwrap();
+    black
+        .database
+        .update_game_status(&id, GameStatus::Active)
+        .unwrap();
+
+    for (dir, notation) in [
+        (&white_dir, "f2f3"),
+        (&black_dir, "e7e5"),
+        (&white_dir, "g2g4"),
+        (&black_dir, "d8h4"),
+    ] {
+        cli_text(dir, &["move", notation, "--game-id", &id]).await;
+    }
+
+    let assert_completed = || {
+        for (app, result) in [(&white, GameResult::Loss), (&black, GameResult::Win)] {
+            let game = app.database.get_game(&id).unwrap();
+            assert_eq!(game.status, GameStatus::Completed);
+            assert_eq!(game.result, Some(result));
+            assert_eq!(local_moves(app, &id), 4);
+        }
+    };
+    assert_completed();
+
+    // Bypass local preparation. Both servers must reject on status before
+    // checking turn, legality or the placeholder board hash.
+    for (sender, address, receiver, notation) in [
+        (&white, &black_addr, &black, "e2e4"),
+        (&black, &white_addr, &white, "a7a6"),
+    ] {
+        let forced = Move::new(id.clone(), 5, notation.into(), "0".repeat(64));
+        let response = send(
+            &sender.network_manager,
+            address,
+            &receiver.identity,
+            &forced,
+        )
+        .await
+        .unwrap();
+        let MoveSendOutcome::Rejected { decline, .. } = response else {
+            panic!("expected a decline, got {response:?}");
+        };
+        assert_eq!(
+            decline.reason.as_deref(),
+            Some("game is not active (status: Completed)")
+        );
+    }
+
+    // Neither CLI can rely on the remote peer to reject the move.
+    for server in [white_server, black_server] {
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
+    for (dir, notation) in [(&white_dir, "e2e4"), (&black_dir, "a7a6")] {
+        let output = cli_move(dir, &id, notation).await;
+        assert_cli_failure_without_success(&output, "Game is not active (status: Completed)");
+    }
+    assert_completed();
 }

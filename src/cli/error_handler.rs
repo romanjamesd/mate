@@ -235,6 +235,20 @@ impl From<ConnectionError> for CliError {
     }
 }
 
+pub(super) fn move_input_error(notation: &str, error: MoveProcessingError) -> CliError {
+    let message = match error {
+        MoveProcessingError::Chess(ChessError::InvalidMove(reason)) => {
+            format!("Illegal move '{notation}': {reason}")
+        }
+        MoveProcessingError::InvalidMove(reason) => reason,
+        other => return other.into(),
+    };
+    CliError::UserError {
+        message,
+        suggestion: Some("Use coordinate notation (e2e4, e7e8q) or castle (O-O, O-O-O).".into()),
+    }
+}
+
 impl From<MoveProcessingError> for CliError {
     fn from(err: MoveProcessingError) -> Self {
         match err {

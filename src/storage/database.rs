@@ -391,7 +391,8 @@ impl Database {
             }
             let timeout_ms = managed
                 .conn
-                .pragma_query_value(None, "busy_timeout", |row| row.get(0))?;
+                .pragma_query_value(None, "busy_timeout", |row| row.get::<_, i64>(0))?;
+            let timeout_ms = u64::try_from(timeout_ms).unwrap_or(0);
             let tx = managed
                 .conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)

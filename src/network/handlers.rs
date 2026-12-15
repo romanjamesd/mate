@@ -389,7 +389,8 @@ pub(crate) fn handle_game_decline(
 
 /// Commit an authenticated opponent move and acknowledge only after COMMIT.
 ///
-/// The authoritative operation checks chronology, turn, application and hash.
+/// The commit checks chronology, turn, chess legality and the resulting board hash.
+/// A game-ending move completes the game in the same transaction.
 /// Exact retries also succeed after history advances or the game completes.
 /// A retry must match the stored payload and sender. The `MoveAck` carries the
 /// game ID, ply and digest of that exact payload, rather than receipt alone.

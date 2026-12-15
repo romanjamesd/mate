@@ -50,6 +50,9 @@ pub enum Commands {
     ///   mate board
     ///   mate board --game-id abc123
     Board {
+        /// List legal moves for the side to move
+        #[arg(long)]
+        legal: bool,
         /// Specific game ID to show. If not provided, shows most recent game
         #[arg(short, long)]
         game_id: Option<String>,

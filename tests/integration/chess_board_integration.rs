@@ -264,24 +264,24 @@ mod chess_board_integration_tests {
         // Verify active color switched to Black
         assert_eq!(board.active_color(), Color::Black);
 
-        // Test Black's response e7-e5
-        let e7_e5 = Move::simple(
-            Position::new_unchecked(4, 6), // e7
-            Position::new_unchecked(4, 4), // e5
+        // Test Black's response d7-d5
+        let d7_d5 = Move::simple(
+            Position::new_unchecked(3, 6), // d7
+            Position::new_unchecked(3, 4), // d5
         )
-        .expect("Failed to create e7-e5 move");
+        .expect("Failed to create d7-d5 move");
 
-        let result = board.make_move(e7_e5);
-        assert!(result.is_ok(), "Move e7-e5 should be valid");
+        let result = board.make_move(d7_d5);
+        assert!(result.is_ok(), "Move d7-d5 should be valid");
 
         // Verify Black pawn moved
         assert_eq!(
-            board.get_piece(Position::new_unchecked(4, 4)), // e5
+            board.get_piece(Position::new_unchecked(3, 4)), // d5
             Some(Piece::new(PieceType::Pawn, Color::Black))
         );
         // Verify source square is empty
         assert_eq!(
-            board.get_piece(Position::new_unchecked(4, 6)), // e7
+            board.get_piece(Position::new_unchecked(3, 6)), // d7
             None
         );
 
@@ -293,16 +293,16 @@ mod chess_board_integration_tests {
         // Test capture move - White pawn captures Black pawn
         let capture_move = Move::simple(
             Position::new_unchecked(4, 3), // e4
-            Position::new_unchecked(4, 4), // e5 (capture)
+            Position::new_unchecked(3, 4), // d5 (capture)
         )
         .expect("Failed to create capture move");
 
         let result = board.make_move(capture_move);
         assert!(result.is_ok(), "Capture move should be valid");
 
-        // Verify White pawn is now on e5
+        // Verify White pawn is now on d5
         assert_eq!(
-            board.get_piece(Position::new_unchecked(4, 4)), // e5
+            board.get_piece(Position::new_unchecked(3, 4)), // d5
             Some(Piece::new(PieceType::Pawn, Color::White))
         );
         // Verify e4 is now empty

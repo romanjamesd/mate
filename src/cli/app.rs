@@ -1,6 +1,7 @@
 use crate::chess::Color;
 use crate::cli::display::{
-    display_board, display_game_status, display_games_list, display_move_history,
+    display_analyzed_history, display_board, display_game_status, display_games_list,
+    display_outcome,
 };
 use crate::cli::error_handler::{cli_error_from_anyhow, CliError, CliResult};
 use crate::cli::network_manager::{
@@ -9,7 +10,7 @@ use crate::cli::network_manager::{
 };
 use crate::cli::validation::{InputValidationUtils, InputValidator};
 use crate::crypto::Identity;
-use crate::game::{store_game_accept_message, GameOps, GameOpsError, MoveProcessor};
+use crate::game::{store_game_accept_message, CommitOutcome, GameOps, GameOpsError, MoveProcessor};
 use crate::messages::chess::{generate_game_id, ChessProtocolError, GameAccept, GameInvite};
 
 use crate::storage::models::{Game, GameStatus, PlayerColor};
@@ -265,6 +266,14 @@ impl App {
 
     /// Handle the 'board' command - Show board for a game
     pub async fn handle_board(&self, game_id: Option<String>) -> CliResult<()> {
+        self.handle_board_with_options(game_id, false).await
+    }
+
+    pub async fn handle_board_with_options(
+        &self,
+        game_id: Option<String>,
+        legal: bool,
+    ) -> CliResult<()> {
         let target_game_id = self.resolve_read_game_id(game_id.as_deref())?;
         let state = GameOps::new(&self.database).reconstruct_game_state(&target_game_id)?;
 
@@ -276,9 +285,24 @@ impl App {
         println!("Game: {game_display}");
         println!("Opponent: {}", state.game.opponent_peer_id);
         display_game_status(&state.game.status, state.game.result.as_ref());
-        display_board(&state.board, Color::from(state.game.my_color));
+        let my_color = Color::from(state.game.my_color);
+        display_board(&state.board, my_color);
 
-        if state.game.status == GameStatus::Active {
+        if let Some(outcome) = state.outcome {
+            display_outcome(outcome, my_color);
+        } else if state.game.status == GameStatus::Active {
+            if state.in_check {
+                println!("Check!");
+            }
+            if legal {
+                let moves: Vec<_> = state
+                    .board
+                    .legal_moves()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect();
+                println!("Legal moves: {}", moves.join(" "));
+            }
             if state.your_turn {
                 println!("It's your turn to move!");
                 println!("Use 'mate move <move>' to make a move (e.g., 'mate move e2e4')");
@@ -577,7 +601,9 @@ impl App {
         );
 
         let processor = MoveProcessor::new(&self.database);
-        let prepared = processor.prepare_move(&target_game_id, &chess_move)?;
+        let prepared = processor
+            .prepare_move(&target_game_id, &chess_move)
+            .map_err(|error| super::error_handler::move_input_error(&chess_move, error))?;
 
         let game = self
             .database
@@ -595,7 +621,7 @@ impl App {
             .await;
         match outcome {
             Ok(MoveSendOutcome::Acknowledged { .. }) => {
-                processor
+                let commit = processor
                     .commit_local_move(&prepared, self.peer_id())
                     .map_err(|e| CliError::MoveRemoteCommittedLocalFailed {
                         game_id: target_game_id.clone(),
@@ -605,7 +631,25 @@ impl App {
                     })?;
 
                 println!("✓ Move {ply} '{chess_move}' acknowledged by your opponent and saved.");
-                println!("Waiting for opponent's response...");
+                if prepared.is_capture {
+                    println!("Capture.");
+                }
+                let outcome = match commit {
+                    CommitOutcome::Committed { outcome } => outcome,
+                    CommitOutcome::AlreadyCommitted => {
+                        GameOps::new(&self.database)
+                            .reconstruct_game_state(&target_game_id)?
+                            .outcome
+                    }
+                };
+                if let Some(outcome) = outcome {
+                    display_outcome(outcome, game.my_color.into());
+                } else {
+                    if prepared.is_check {
+                        println!("Check!");
+                    }
+                    println!("Waiting for opponent's response...");
+                }
                 println!(
                     "Use 'mate board --game-id {}' to view the updated board.",
                     target_game_id
@@ -653,7 +697,8 @@ impl App {
     /// Handle the 'history' command - Show move history for a game
     pub async fn handle_history(&self, game_id: Option<String>) -> CliResult<()> {
         let target_game_id = self.resolve_read_game_id(game_id.as_deref())?;
-        let state = GameOps::new(&self.database).reconstruct_game_state(&target_game_id)?;
+        let (state, history) =
+            MoveProcessor::new(&self.database).state_with_history(&target_game_id)?;
 
         let game_display = if target_game_id.len() > 8 {
             format!("{}...", &target_game_id[..8])
@@ -663,9 +708,11 @@ impl App {
         println!("Game: {game_display}");
         println!("Opponent: {}", state.game.opponent_peer_id);
         display_game_status(&state.game.status, state.game.result.as_ref());
-        display_move_history(&state.move_history, state.move_history.len() as u32);
+        display_analyzed_history(&history);
 
-        if state.game.status == GameStatus::Active {
+        if let Some(outcome) = state.outcome {
+            display_outcome(outcome, state.game.my_color.into());
+        } else if state.game.status == GameStatus::Active {
             if state.your_turn {
                 println!("It's your turn to move!");
                 println!(

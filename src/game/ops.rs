@@ -5,7 +5,7 @@ use crate::storage::{
     Database,
 };
 
-use super::{rebuild_chronology, Chronology, ChronologyError};
+use super::{rebuild_chronology, Chronology, ChronologyError, GameOutcome};
 use crate::storage::StoredMove;
 
 /// Result type for game operations
@@ -104,6 +104,8 @@ pub struct GameRecord {
 /// Reconstructed game state with board and history
 #[derive(Debug, Clone)]
 pub struct GameState {
+    pub outcome: Option<GameOutcome>,
+    pub in_check: bool,
     pub game: Game,
     pub board: Board,
     pub move_history: Vec<String>,
@@ -168,15 +170,25 @@ impl<'a> GameOps<'a> {
     /// Reconstruct board state from move history
     pub fn reconstruct_game_state(&self, game_id: &str) -> GameOpsResult<GameState> {
         let loaded = load_chronology(self.database, game_id)?;
+        self.state_from_chronology(loaded)
+    }
+
+    pub(super) fn state_from_chronology(
+        &self,
+        loaded: LoadedChronology,
+    ) -> GameOpsResult<GameState> {
         let game = loaded.game;
+        let outcome = loaded.chronology.outcome();
         let board = loaded.chronology.board;
         let history = loaded.chronology.history;
         let move_history: Vec<String> = history.iter().map(|m| m.to_string()).collect();
 
         // Determine whose turn it is
-        let your_turn = self.is_your_turn(&game, &board)?;
+        let your_turn = outcome.is_none() && self.is_your_turn(&game, &board)?;
 
         Ok(GameState {
+            outcome,
+            in_check: board.is_in_check(),
             game,
             board,
             move_history,

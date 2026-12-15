@@ -221,7 +221,7 @@ pub fn play_move(
         .unwrap();
         (mv, outcome)
     };
-    assert_eq!(outcome, CommitOutcome::Committed);
+    assert!(matches!(outcome, CommitOutcome::Committed { .. }));
     mv
 }
 

@@ -132,10 +132,10 @@ pub struct Board {
     halfmove_clock: u16,
 
     /// Castling rights for both players
-    castling_rights: CastlingRights,
+    pub(super) castling_rights: CastlingRights,
 
     /// En passant target square (if available)
-    en_passant_target: Option<Position>,
+    pub(super) en_passant_target: Option<Position>,
 }
 
 impl Board {
@@ -217,9 +217,7 @@ impl Board {
         }
 
         // White pawns on rank 1
-        for file in 0..8 {
-            self.squares[1][file] = Some(Piece::new(PieceType::Pawn, Color::White));
-        }
+        self.squares[1].fill(Some(Piece::new(PieceType::Pawn, Color::White)));
 
         // Set up black pieces (rank 6 and 7)
         let black_back_rank = [
@@ -238,9 +236,7 @@ impl Board {
         }
 
         // Black pawns on rank 6
-        for file in 0..8 {
-            self.squares[6][file] = Some(Piece::new(PieceType::Pawn, Color::Black));
-        }
+        self.squares[6].fill(Some(Piece::new(PieceType::Pawn, Color::Black)));
     }
 
     /// Create a board from a FEN (Forsyth-Edwards Notation) string
@@ -433,7 +429,6 @@ impl Board {
                 "Invalid castling rights '{castling_rights}' (use '-' for no castling rights)"
             )));
         }
-        // TODO: Store castling rights when castling is implemented
 
         // Step 4.6: Parse En Passant Target (Field 4)
         if *en_passant != "-" {
@@ -469,21 +464,13 @@ impl Board {
                 "Invalid en passant field '{en_passant}' (use '-' for no en passant)"
             )));
         }
-        // TODO: Store en passant target when en passant is implemented
 
         // Step 4.7: Parse Halfmove Clock (Field 5)
         let halfmove_clock = halfmove_str.parse::<u16>().map_err(|e| {
             ChessError::InvalidFen(format!(
-                "Invalid halfmove clock '{halfmove_str}' (must be a non-negative integer): {e}"
+                "Invalid halfmove clock '{halfmove_str}' (expected 0 through 65535): {e}"
             ))
         })?;
-
-        // Validate reasonable range for halfmove clock (0-100 is typical)
-        if halfmove_clock > 100 {
-            return Err(ChessError::InvalidFen(format!(
-                "Halfmove clock {halfmove_clock} is unusually high (typically 0-100, max 50 for 50-move rule)"
-            )));
-        }
 
         // Step 4.8: Parse Fullmove Number (Field 6)
         let fullmove_number = fullmove_str.parse::<u16>().map_err(|e| {
@@ -526,6 +513,13 @@ impl Board {
     /// Converts the current board state to FEN notation
     /// Returns a string in standard FEN format with 6 space-separated fields
     pub fn to_fen(&self) -> String {
+        let position = self.fen_position();
+        let halfmove = self.halfmove_clock;
+        let fullmove = self.fullmove_number;
+        format!("{position} {halfmove} {fullmove}")
+    }
+
+    pub(super) fn fen_position(&self) -> String {
         let piece_placement = self.generate_piece_placement();
         let active_color = match self.active_color {
             Color::White => "w",
@@ -536,12 +530,7 @@ impl Board {
             Some(pos) => pos.to_string(),
             None => "-".to_string(),
         };
-        let halfmove = self.halfmove_clock;
-        let fullmove = self.fullmove_number;
-
-        format!(
-            "{piece_placement} {active_color} {castling_rights} {en_passant} {halfmove} {fullmove}"
-        )
+        format!("{piece_placement} {active_color} {castling_rights} {en_passant}")
     }
 
     /// Generate the piece placement portion of FEN notation
@@ -645,8 +634,7 @@ impl Board {
             result.push_str(&format!("{rank_number} "));
 
             // Display each file from a to h
-            for file in 0..8 {
-                let piece = self.squares[display_rank][file];
+            for (file, piece) in self.squares[display_rank].iter().enumerate() {
                 let symbol = match piece {
                     Some(piece) => piece.to_string(),
                     None => ".".to_string(),
@@ -669,14 +657,14 @@ impl Board {
         result
     }
 
-    /// Apply a move to the board, updating the board state
-    /// This method handles basic move application including:
-    /// - Moving pieces from source to destination
-    /// - Handling captures
-    /// - Updating active color and move counters
-    /// - Basic validation and special move detection
+    /// Apply a legal move. Rejected moves leave the board unchanged.
     pub fn make_move(&mut self, mv: Move) -> Result<(), ChessError> {
-        // Basic move validation
+        if mv.from.file > 7 || mv.from.rank > 7 {
+            return Err(ChessError::InvalidMove(format!(
+                "Source position {:?} is out of bounds",
+                mv.from
+            )));
+        }
         let source_piece = self.get_piece(mv.from).ok_or_else(|| {
             let from_pos = mv.from;
             ChessError::InvalidMove(format!("No piece at source position {from_pos}"))
@@ -694,7 +682,7 @@ impl Board {
         // Validate destination position bounds
         if mv.to.file > 7 || mv.to.rank > 7 {
             return Err(ChessError::InvalidMove(format!(
-                "Destination position {to} is out of bounds",
+                "Destination position {to:?} is out of bounds",
                 to = mv.to
             )));
         }
@@ -709,251 +697,85 @@ impl Board {
             }
         }
 
-        // Handle special moves detection and validation
-        let is_capture = self.get_piece(mv.to).is_some();
         let is_pawn_move = source_piece.piece_type == PieceType::Pawn;
-        let is_castling = self.detect_castling_move(&mv, &source_piece)?;
-        let is_en_passant = self.detect_en_passant_move(&mv, &source_piece)?;
 
-        // Handle pawn promotion validation
-        if let Some(_promotion_piece) = mv.promotion {
+        let promotion_rank = if self.active_color == Color::White {
+            7
+        } else {
+            0
+        };
+        if let Some(kind) = mv.promotion {
             if !is_pawn_move {
-                return Err(ChessError::InvalidMove(
-                    "Only pawns can be promoted".to_string(),
-                ));
+                return Err(ChessError::InvalidMove("Only pawns can be promoted".into()));
             }
-
-            // Check if pawn is reaching the promotion rank
-            let promotion_rank = match self.active_color {
-                Color::White => 7, // rank 8
-                Color::Black => 0, // rank 1
-            };
-
             if mv.to.rank != promotion_rank {
                 return Err(ChessError::InvalidMove(format!(
-                    "Pawn promotion only allowed when reaching rank {promotion_rank}",
-                    promotion_rank = promotion_rank + 1
+                    "Pawn promotion only allowed when reaching rank {}",
+                    promotion_rank + 1
                 )));
             }
-        } else if is_pawn_move {
-            // Check if promotion is required but not provided
-            let promotion_rank = match self.active_color {
-                Color::White => 7, // rank 8
-                Color::Black => 0, // rank 1
-            };
-
-            if mv.to.rank == promotion_rank {
+            if matches!(kind, PieceType::King | PieceType::Pawn) {
                 return Err(ChessError::InvalidMove(
-                    "Pawn promotion required when reaching the last rank".to_string(),
+                    "Cannot promote to a king or pawn".into(),
                 ));
             }
+        } else if is_pawn_move && mv.to.rank == promotion_rank {
+            return Err(ChessError::InvalidMove(
+                "Pawn promotion required when reaching the last rank".into(),
+            ));
         }
 
-        // Update castling rights before applying move
-        self.update_castling_rights(&mv, &source_piece);
+        if !self.is_legal_move(mv) {
+            return Err(ChessError::InvalidMove(
+                self.illegal_move_reason(mv, source_piece.piece_type),
+            ));
+        }
+        self.apply_move_unchecked(mv);
+        Ok(())
+    }
 
-        // Clear en passant target from previous move
+    /// Whether a legal move captures a piece, including en passant.
+    pub fn is_capture(&self, mv: Move) -> bool {
+        self.get_piece(mv.to).is_some()
+            || (self.en_passant_target == Some(mv.to)
+                && mv.from.file != mv.to.file
+                && self
+                    .get_piece(mv.from)
+                    .is_some_and(|piece| piece.piece_type == PieceType::Pawn))
+    }
+
+    /// Requires a pseudo-legal move. King safety is checked separately.
+    pub(super) fn apply_move_unchecked(&mut self, mv: Move) {
+        let piece = self
+            .get_piece(mv.from)
+            .expect("generated move has a source");
+        let pawn = piece.piece_type == PieceType::Pawn;
+        let capture = self.get_piece(mv.to).is_some();
+        self.update_castling_rights(&mv, &piece);
+
+        if piece.piece_type == PieceType::King && mv.is_castling() {
+            let (corner, through) = if mv.to.file == 6 { (7, 5) } else { (0, 3) };
+            let row = &mut self.squares[mv.from.rank as usize];
+            row[through] = row[corner].take();
+        } else if pawn && mv.from.file != mv.to.file && !capture {
+            // A diagonal pawn move to an empty square is always en passant.
+            self.squares[mv.from.rank as usize][mv.to.file as usize] = None;
+        }
+
+        self.squares[mv.from.rank as usize][mv.from.file as usize] = None;
+        self.squares[mv.to.rank as usize][mv.to.file as usize] = Some(Piece::new(
+            mv.promotion.unwrap_or(piece.piece_type),
+            piece.color,
+        ));
+
         self.en_passant_target = None;
-
-        // Apply the move
-        if is_castling {
-            self.apply_castling_move(&mv)?;
-        } else if is_en_passant {
-            self.apply_en_passant_move(&mv)?;
-        } else {
-            // Standard move application
-            self.apply_standard_move(&mv)?;
-        }
-
-        // Set en passant target if this is a two-square pawn move
-        if is_pawn_move && mv.from.rank.abs_diff(mv.to.rank) == 2 {
+        if pawn && mv.from.rank.abs_diff(mv.to.rank) == 2 {
             self.set_en_passant_target(&mv);
         }
-
-        // Update move counters
-        self.update_move_counters(is_pawn_move, is_capture);
-
-        // Switch active color
-        self.active_color = match self.active_color {
-            Color::White => Color::Black,
-            Color::Black => Color::White,
-        };
-
-        Ok(())
+        self.update_move_counters(pawn, capture);
+        self.active_color = self.active_color.opposite();
     }
 
-    /// Placeholder for legal move validation
-    /// Returns true for all moves (to be implemented in future phases)
-    pub fn is_legal_move(&self, _mv: Move) -> bool {
-        // TODO: Implement comprehensive legal move validation including:
-        // - Piece-specific movement rules
-        // - Check detection and prevention
-        // - Castling legality (king/rook not moved, no pieces between, not in check)
-        // - En passant legality (pawn just moved two squares)
-        // - Pin detection and handling
-        true
-    }
-
-    /// Detect if a move is a castling move
-    fn detect_castling_move(&self, mv: &Move, piece: &Piece) -> Result<bool, ChessError> {
-        if piece.piece_type != PieceType::King {
-            return Ok(false);
-        }
-
-        // Check if king moves exactly 2 squares horizontally
-        if mv.from.rank == mv.to.rank && mv.from.file.abs_diff(mv.to.file) == 2 {
-            // Validate castling move is on the correct rank
-            let expected_rank = match self.active_color {
-                Color::White => 0, // rank 1
-                Color::Black => 7, // rank 8
-            };
-
-            if mv.from.rank != expected_rank {
-                return Err(ChessError::InvalidMove(format!(
-                    "Castling must be performed on rank {expected_rank} for {active_color}",
-                    expected_rank = expected_rank + 1,
-                    active_color = self.active_color
-                )));
-            }
-
-            // Validate king starts from e-file
-            if mv.from.file != 4 {
-                return Err(ChessError::InvalidMove(
-                    "Castling king must start from e-file".to_string(),
-                ));
-            }
-
-            return Ok(true);
-        }
-
-        Ok(false)
-    }
-
-    /// Detect if a move is an en passant move
-    fn detect_en_passant_move(&self, mv: &Move, piece: &Piece) -> Result<bool, ChessError> {
-        if piece.piece_type != PieceType::Pawn {
-            return Ok(false);
-        }
-
-        // Check if there's an en passant target available
-        let en_passant_target = match self.en_passant_target {
-            Some(target) => target,
-            None => return Ok(false), // No en passant available
-        };
-
-        // Check if pawn moves diagonally to the en passant target square
-        if mv.to == en_passant_target
-            && mv.from.file != mv.to.file
-            && mv.from.rank.abs_diff(mv.to.rank) == 1
-            && self.get_piece(mv.to).is_none()
-        {
-            // Validate the move direction
-            let expected_direction = match self.active_color {
-                Color::White => 1,  // white pawns move up (increasing rank)
-                Color::Black => -1, // black pawns move down (decreasing rank)
-            };
-
-            let actual_direction = (mv.to.rank as i8) - (mv.from.rank as i8);
-            if actual_direction != expected_direction {
-                return Err(ChessError::InvalidMove(
-                    "Pawn moving in wrong direction".to_string(),
-                ));
-            }
-
-            return Ok(true);
-        }
-
-        Ok(false)
-    }
-
-    /// Apply a standard (non-special) move
-    fn apply_standard_move(&mut self, mv: &Move) -> Result<(), ChessError> {
-        let piece = self.get_piece(mv.from).unwrap(); // Already validated in make_move
-
-        // Handle promotion
-        let final_piece = if let Some(promotion_type) = mv.promotion {
-            Piece::new(promotion_type, piece.color)
-        } else {
-            piece
-        };
-
-        // Remove piece from source
-        self.set_piece(mv.from, None)?;
-
-        // Place piece at destination (handles captures automatically)
-        self.set_piece(mv.to, Some(final_piece))?;
-
-        Ok(())
-    }
-
-    /// Apply a castling move (king and rook movement)
-    fn apply_castling_move(&mut self, mv: &Move) -> Result<(), ChessError> {
-        // Move the king
-        let king = self.get_piece(mv.from).unwrap(); // Already validated
-        self.set_piece(mv.from, None)?;
-        self.set_piece(mv.to, Some(king))?;
-
-        // Determine rook positions and move the rook
-        let (rook_from_file, rook_to_file) = if mv.to.file == 6 {
-            // Kingside castling (O-O): rook moves from h-file to f-file
-            (7, 5)
-        } else if mv.to.file == 2 {
-            // Queenside castling (O-O-O): rook moves from a-file to d-file
-            (0, 3)
-        } else {
-            return Err(ChessError::InvalidMove(
-                "Invalid castling destination".to_string(),
-            ));
-        };
-
-        let rook_from = Position::new_unchecked(rook_from_file, mv.from.rank);
-        let rook_to = Position::new_unchecked(rook_to_file, mv.from.rank);
-
-        // Validate rook exists
-        let rook = self.get_piece(rook_from).ok_or_else(|| {
-            ChessError::InvalidMove(format!("No rook found at {rook_from} for castling"))
-        })?;
-
-        if rook.piece_type != PieceType::Rook || rook.color != self.active_color {
-            return Err(ChessError::InvalidMove(
-                "Invalid rook for castling".to_string(),
-            ));
-        }
-
-        // Move the rook
-        self.set_piece(rook_from, None)?;
-        self.set_piece(rook_to, Some(rook))?;
-
-        Ok(())
-    }
-
-    /// Apply an en passant move (pawn capture and removal of captured pawn)
-    fn apply_en_passant_move(&mut self, mv: &Move) -> Result<(), ChessError> {
-        let pawn = self.get_piece(mv.from).unwrap(); // Already validated
-
-        // Move the pawn to the destination
-        self.set_piece(mv.from, None)?;
-        self.set_piece(mv.to, Some(pawn))?;
-
-        // Remove the captured pawn (which is on the same rank as the source)
-        let captured_pawn_pos = Position::new_unchecked(mv.to.file, mv.from.rank);
-        let captured_pawn = self.get_piece(captured_pawn_pos).ok_or_else(|| {
-            ChessError::InvalidMove("No pawn to capture for en passant".to_string())
-        })?;
-
-        // Validate the captured piece is an enemy pawn
-        if captured_pawn.piece_type != PieceType::Pawn || captured_pawn.color == self.active_color {
-            return Err(ChessError::InvalidMove(
-                "Invalid piece for en passant capture".to_string(),
-            ));
-        }
-
-        self.set_piece(captured_pawn_pos, None)?;
-
-        Ok(())
-    }
-
-    /// Update move counters based on the move type
     fn update_move_counters(&mut self, is_pawn_move: bool, is_capture: bool) {
         // Update halfmove clock (50-move rule)
         if is_pawn_move || is_capture {
@@ -961,7 +783,7 @@ impl Board {
             self.halfmove_clock = 0;
         } else {
             // Increment halfmove clock
-            self.halfmove_clock += 1;
+            self.halfmove_clock = self.halfmove_clock.saturating_add(1);
         }
 
         // Update fullmove number (increments after Black's move)

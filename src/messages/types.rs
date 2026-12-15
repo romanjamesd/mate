@@ -790,11 +790,7 @@ impl SignedEnvelope {
 
         // Check if message is from the future (allow small clock skew)
         const MAX_FUTURE_SKEW_SECONDS: u64 = 60; // 1 minute
-        if self.timestamp > now + MAX_FUTURE_SKEW_SECONDS {
-            return false;
-        }
-
-        true
+        self.timestamp <= now + MAX_FUTURE_SKEW_SECONDS
     }
 
     /// Get the age of this envelope in seconds
