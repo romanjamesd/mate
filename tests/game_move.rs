@@ -1196,3 +1196,92 @@ async fn cli_rules_loss() {
         assert!(text.contains("Checkmate — you lost"), "{text}");
     }
 }
+
+#[tokio::test]
+async fn fools_mate_completes_both_peers_and_rejects_further_moves() {
+    use mate::network::Server;
+    use mate::storage::models::GameResult;
+
+    async fn start_peer(app: &App) -> (String, JoinHandle<()>) {
+        let db = Database::new_with_path(app.peer_id(), &app.database_path()).unwrap();
+        let server = Server::bind("127.0.0.1:0", app.identity.clone(), Arc::new(db))
+            .await
+            .unwrap();
+        let address = server.local_addr().unwrap().to_string();
+        let task = tokio::spawn(async move { server.run().await.unwrap() });
+        (address, task)
+    }
+
+    let (white, white_dir) = test_app().await;
+    let (black, black_dir) = test_app().await;
+    let (white_addr, white_server) = start_peer(&white).await;
+    let (black_addr, black_server) = start_peer(&black).await;
+    let id = seed_active_game(&white, black.peer_id(), &black_addr);
+    black
+        .database
+        .create_game_with_id(
+            id.clone(),
+            white.peer_id().to_string(),
+            PlayerColor::Black,
+            Some(serde_json::json!({ "dial_address": white_addr })),
+        )
+        .unwrap();
+    black
+        .database
+        .update_game_status(&id, GameStatus::Active)
+        .unwrap();
+
+    for (dir, notation) in [
+        (&white_dir, "f2f3"),
+        (&black_dir, "e7e5"),
+        (&white_dir, "g2g4"),
+        (&black_dir, "d8h4"),
+    ] {
+        cli_text(dir, &["move", notation, "--game-id", &id]).await;
+    }
+
+    let assert_completed = || {
+        for (app, result) in [(&white, GameResult::Loss), (&black, GameResult::Win)] {
+            let game = app.database.get_game(&id).unwrap();
+            assert_eq!(game.status, GameStatus::Completed);
+            assert_eq!(game.result, Some(result));
+            assert_eq!(local_moves(app, &id), 4);
+        }
+    };
+    assert_completed();
+
+    // Bypass local preparation. Both servers must reject on status before
+    // checking turn, legality or the placeholder board hash.
+    for (sender, address, receiver, notation) in [
+        (&white, &black_addr, &black, "e2e4"),
+        (&black, &white_addr, &white, "a7a6"),
+    ] {
+        let forced = Move::new(id.clone(), 5, notation.into(), "0".repeat(64));
+        let response = send(
+            &sender.network_manager,
+            address,
+            &receiver.identity,
+            &forced,
+        )
+        .await
+        .unwrap();
+        let MoveSendOutcome::Rejected { decline, .. } = response else {
+            panic!("expected a decline, got {response:?}");
+        };
+        assert_eq!(
+            decline.reason.as_deref(),
+            Some("game is not active (status: Completed)")
+        );
+    }
+
+    // Neither CLI can rely on the remote peer to reject the move.
+    for server in [white_server, black_server] {
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
+    for (dir, notation) in [(&white_dir, "e2e4"), (&black_dir, "a7a6")] {
+        let output = cli_move(dir, &id, notation).await;
+        assert_cli_failure_without_success(&output, "Game is not active (status: Completed)");
+    }
+    assert_completed();
+}
