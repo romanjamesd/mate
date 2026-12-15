@@ -1,4 +1,5 @@
-use crate::chess::{Board, ChessError, Move as ChessMove};
+use super::GameOutcome;
+use crate::chess::{Board, BoardOutcome, ChessError, Move as ChessMove};
 use crate::game::chronology::{commit_move, CommitOutcome, MoveActor, MoveCommitError};
 use crate::game::ops::{load_chronology, GameOps, GameOpsError};
 use crate::messages::chess::Move as MoveMessage;
@@ -104,7 +105,7 @@ impl<'a> MoveProcessor<'a> {
     /// Validate, parse, and build a wire `Move` without persisting.
     pub fn prepare_move(&self, game_id: &str, move_notation: &str) -> MoveResult<PreparedMove> {
         let loaded = load_chronology(self.game_ops.database, game_id)?;
-        self.validate_move_preconditions(&loaded.game, move_notation)?;
+        self.validate_move_preconditions(&loaded.game, move_notation, loaded.chronology.outcome())?;
         let board = &loaded.chronology.board;
         if !self.game_ops.is_your_turn(&loaded.game, board)? {
             return Err(MoveProcessingError::InvalidGameState(
@@ -181,7 +182,7 @@ impl<'a> MoveProcessor<'a> {
         validate_turn: bool,
     ) -> MoveResult<bool> {
         let game_state = self.game_ops.reconstruct_game_state(game_id)?;
-        self.validate_move_preconditions(&game_state.game, move_notation)?;
+        self.validate_move_preconditions(&game_state.game, move_notation, game_state.outcome)?;
 
         // Check turn if requested
         if validate_turn && !game_state.your_turn {
@@ -203,10 +204,16 @@ impl<'a> MoveProcessor<'a> {
 
     /// Get all legal moves for current position
     pub fn get_legal_moves(&self, game_id: &str) -> MoveResult<Vec<String>> {
-        let _game_state = self.game_ops.reconstruct_game_state(game_id)?;
-
-        // Legal move generation is not implemented yet.
-        Ok(Vec::new())
+        let state = self.game_ops.reconstruct_game_state(game_id)?;
+        if state.outcome.is_some() || state.game.status != GameStatus::Active {
+            return Ok(Vec::new());
+        }
+        Ok(state
+            .board
+            .legal_moves()
+            .iter()
+            .map(ToString::to_string)
+            .collect())
     }
 
     /// Get move history with analysis
@@ -246,11 +253,18 @@ impl<'a> MoveProcessor<'a> {
         &self,
         game: &crate::storage::Game,
         move_notation: &str,
+        outcome: Option<GameOutcome>,
     ) -> MoveResult<()> {
         if game.status != GameStatus::Active {
             return Err(MoveProcessingError::InvalidGameState(format!(
                 "Game is not active (status: {:?})",
                 game.status
+            )));
+        }
+
+        if let Some(outcome) = outcome {
+            return Err(MoveProcessingError::InvalidGameState(format!(
+                "game is over: {outcome}"
             )));
         }
 
@@ -280,15 +294,16 @@ impl<'a> MoveProcessor<'a> {
     /// Analyze move characteristics
     fn analyze_move(
         &self,
-        _old_board: &Board,
-        _new_board: &Board,
-        _chess_move: ChessMove,
+        old_board: &Board,
+        new_board: &Board,
+        chess_move: ChessMove,
     ) -> MoveResult<MoveAnalysis> {
-        // Capture / check / checkmate analysis is not implemented yet.
+        let is_check = new_board.is_in_check();
         Ok(MoveAnalysis {
-            is_capture: false,
-            is_check: false,
-            is_checkmate: false,
+            is_capture: old_board.is_capture(chess_move),
+            is_check,
+            is_checkmate: is_check
+                && matches!(new_board.outcome(), Some(BoardOutcome::Checkmate { .. })),
         })
     }
 }

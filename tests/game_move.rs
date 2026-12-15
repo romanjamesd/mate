@@ -646,7 +646,7 @@ async fn uncertain_delivery_converges_when_the_same_move_is_rerun() {
     assert_eq!(
         *outcomes.lock().unwrap(),
         vec![
-            mate::game::CommitOutcome::Committed,
+            mate::game::CommitOutcome::Committed { outcome: None },
             mate::game::CommitOutcome::AlreadyCommitted,
             mate::game::CommitOutcome::AlreadyCommitted,
         ]

@@ -4,6 +4,7 @@
 //! game IDs and plies must agree, and each hash must match the post-move board.
 //! Insertion IDs and timestamps never determine chess order.
 
+use super::GameOutcome;
 use crate::chess::{Board, ChessError, Move as ChessMove};
 use crate::messages::chess::{hash_board_state, Move as MoveMessage};
 use crate::storage::StoredMove;
@@ -14,9 +15,28 @@ pub struct Chronology {
     pub board: Board,
     pub history: Vec<ChessMove>,
     pub moves: Vec<MoveMessage>,
+    /// Initial position followed by the position after each ply.
+    pub repetition_keys: Vec<String>,
 }
 
 impl Chronology {
+    pub fn repetition_count(&self) -> usize {
+        let Some(current) = self.repetition_keys.last() else {
+            return 0;
+        };
+        self.repetition_keys
+            .iter()
+            .filter(|key| *key == current)
+            .count()
+    }
+
+    pub fn outcome(&self) -> Option<GameOutcome> {
+        self.board
+            .outcome()
+            .map(GameOutcome::Board)
+            .or_else(|| (self.repetition_count() >= 5).then_some(GameOutcome::FivefoldRepetition))
+    }
+
     /// The next one-based half-move, or an error if the protocol range is exhausted.
     pub fn next_ply(&self) -> Result<u32, ChronologyError> {
         next_ply_after(self.moves.len())
@@ -51,9 +71,10 @@ pub enum ChronologyError {
         expected: String,
         found: String,
     },
-    #[error("failed to apply ply {ply}: {error}")]
+    #[error("failed to apply ply {ply} ({notation}): {error}")]
     Apply {
         ply: u32,
+        notation: String,
         #[source]
         error: ChessError,
     },
@@ -71,8 +92,10 @@ pub fn rebuild_chronology(
     game_id: &str,
     rows: &[StoredMove],
 ) -> Result<Chronology, ChronologyError> {
+    let board = Board::new();
     let mut chronology = Chronology {
-        board: Board::new(),
+        repetition_keys: vec![board.repetition_key()],
+        board,
         history: Vec::new(),
         moves: Vec::new(),
     };
@@ -115,14 +138,25 @@ pub fn rebuild_chronology(
         }
         let chess_move =
             ChessMove::from_str_with_color(&payload.chess_move, chronology.board.active_color())
-                .map_err(|error| ChronologyError::Apply { ply, error })?;
+                .map_err(|error| ChronologyError::Apply {
+                    ply,
+                    notation: payload.chess_move.clone(),
+                    error,
+                })?;
         chronology
             .board
             .make_move(chess_move)
-            .map_err(|error| ChronologyError::Apply { ply, error })?;
+            .map_err(|error| ChronologyError::Apply {
+                ply,
+                notation: payload.chess_move.clone(),
+                error,
+            })?;
         if hash_board_state(&chronology.board) != payload.board_state_hash {
             return Err(ChronologyError::HashMismatch { ply });
         }
+        chronology
+            .repetition_keys
+            .push(chronology.board.repetition_key());
         chronology.history.push(chess_move);
         chronology.moves.push(payload);
     }
@@ -263,10 +297,9 @@ mod tests {
         for notation in ["not-a-move", "e3e4"] {
             let mut input = rows(&["e2e4"]);
             change_payload(&mut input[0], |mv| mv.chess_move = notation.into());
-            assert!(matches!(
-                rebuild_chronology(GAME, &input),
-                Err(ChronologyError::Apply { ply: 1, .. })
-            ));
+            let err = rebuild_chronology(GAME, &input).unwrap_err();
+            assert!(matches!(err, ChronologyError::Apply { ply: 1, .. }));
+            assert!(err.to_string().contains(&format!("ply 1 ({notation})")));
         }
         let mut input = rows(&["e2e4"]);
         change_payload(&mut input[0], |mv| {

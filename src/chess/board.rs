@@ -739,6 +739,16 @@ impl Board {
         Ok(())
     }
 
+    /// Whether a legal move captures a piece, including en passant.
+    pub fn is_capture(&self, mv: Move) -> bool {
+        self.get_piece(mv.to).is_some()
+            || (self.en_passant_target == Some(mv.to)
+                && mv.from.file != mv.to.file
+                && self
+                    .get_piece(mv.from)
+                    .is_some_and(|piece| piece.piece_type == PieceType::Pawn))
+    }
+
     /// Requires a pseudo-legal move. King safety is checked separately.
     pub(super) fn apply_move_unchecked(&mut self, mv: Move) {
         let piece = self

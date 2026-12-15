@@ -219,30 +219,35 @@ impl Database {
 
     /// Update game result
     pub fn update_game_result(&self, game_id: &str, result: GameResult) -> Result<()> {
-        let now = Self::current_timestamp();
+        self.with_connection(|conn| Self::update_game_result_on(conn, game_id, result))
+    }
 
-        self.with_connection(|conn| {
-            let rows_affected = conn.execute(
-                r#"
-                UPDATE games 
+    pub(crate) fn update_game_result_on(
+        conn: &rusqlite::Connection,
+        game_id: &str,
+        result: GameResult,
+    ) -> Result<()> {
+        let now = Self::current_timestamp();
+        let rows_affected = conn.execute(
+            r#"
+                UPDATE games
                 SET result = ?1, updated_at = ?2, status = ?3, completed_at = ?4
                 WHERE id = ?5
                 "#,
-                (
-                    result.as_str(),
-                    now,
-                    GameStatus::Completed.as_str(),
-                    now,
-                    game_id,
-                ),
-            )?;
+            (
+                result.as_str(),
+                now,
+                GameStatus::Completed.as_str(),
+                now,
+                game_id,
+            ),
+        )?;
 
-            if rows_affected == 0 {
-                return Err(StorageError::game_not_found(game_id));
-            }
+        if rows_affected == 0 {
+            return Err(StorageError::game_not_found(game_id));
+        }
 
-            Ok(())
-        })
+        Ok(())
     }
 
     /// Get all games for a specific opponent
