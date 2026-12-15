@@ -6,6 +6,7 @@ pub use self::piece::{Color, Piece, PieceType};
 pub use self::position::Position;
 
 // Define submodules
+mod attacks;
 mod board;
 mod error;
 mod moves;

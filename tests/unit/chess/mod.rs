@@ -1,3 +1,4 @@
+pub mod attacks;
 pub mod board;
 pub mod board_hashing;
 pub mod color;
