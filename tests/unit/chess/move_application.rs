@@ -591,3 +591,83 @@ mod move_application_edge_cases {
         );
     }
 }
+
+#[test]
+fn illegal_moves_leave_board_unchanged() {
+    for notation in ["a1h8", "e2e5", "e1e2", "g1g3", "e2d3"] {
+        let mut board = Board::new();
+        let before = board.to_fen();
+        assert!(
+            matches!(
+                board.make_move(notation.parse().unwrap()),
+                Err(ChessError::InvalidMove(_))
+            ),
+            "{notation}"
+        );
+        assert_eq!(board.to_fen(), before);
+    }
+}
+
+#[test]
+fn every_generated_move_is_accepted() {
+    let board = Board::new();
+    for mv in board.legal_moves() {
+        board.clone().make_move(mv).unwrap();
+    }
+}
+
+#[test]
+fn rejected_moves_explain_the_rule_and_preserve_special_rights() {
+    for (fen, notation, reason) in [
+        (
+            Board::new().to_fen().as_str(),
+            "a1a6",
+            "blocked by pawn on a2",
+        ),
+        ("4k3/8/8/8/8/8/8/4K3 w K - 0 1", "e1g1", "rook missing"),
+        (
+            "4k3/8/8/4P3/8/8/8/4K3 w - d6 0 1",
+            "e5d6",
+            "no piece to capture",
+        ),
+        (
+            "8/8/8/K2pP2r/8/8/8/7k w - d6 0 1",
+            "e5d6",
+            "king would be in check",
+        ),
+        ("k4r2/8/8/8/8/8/8/4K2R w K - 0 1", "e1g1", "attacked"),
+    ] {
+        let mut board = Board::from_fen(fen).unwrap();
+        let before = board.to_fen();
+        let error = board.make_move(notation.parse().unwrap()).unwrap_err();
+        assert!(
+            matches!(&error, ChessError::InvalidMove(msg) if msg.contains(reason)),
+            "{error}"
+        );
+        assert_eq!(board.to_fen(), before);
+    }
+}
+
+#[test]
+fn unchecked_inputs_cannot_bypass_move_validation() {
+    let mut board = Board::from_fen("7k/P7/8/8/8/8/8/K7 w - - 0 1").unwrap();
+    let before = board.to_fen();
+    let from = "a7".parse().unwrap();
+    let to = "a8".parse().unwrap();
+    let invalid = Position {
+        file: u8::MAX,
+        rank: u8::MAX,
+    };
+    for mv in [
+        Move::new_unchecked(from, to, Some(PieceType::King)),
+        Move::new_unchecked(from, to, Some(PieceType::Pawn)),
+        Move::new_unchecked(invalid, to, None),
+        Move::new_unchecked(from, invalid, None),
+    ] {
+        assert!(matches!(
+            board.make_move(mv),
+            Err(ChessError::InvalidMove(_))
+        ));
+        assert_eq!(board.to_fen(), before);
+    }
+}

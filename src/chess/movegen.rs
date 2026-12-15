@@ -9,8 +9,7 @@ impl Board {
         let mut moves = self.pseudo_legal_moves();
         moves.retain(|&mv| {
             let mut next = self.clone();
-            next.apply_move_unchecked(mv)
-                .expect("generated move must apply");
+            next.apply_move_unchecked(mv);
             next.king_position(mover)
                 .is_none_or(|king| !next.is_square_attacked(king, mover.opposite()))
         });
@@ -109,6 +108,16 @@ impl Board {
     }
 
     fn castling_moves(&self, from: Position, moves: &mut Vec<Move>) {
+        for file in [6, 2] {
+            let to = Position::new_unchecked(file, from.rank);
+            if self.castling_path(from, to).is_ok() {
+                moves.push(Move::new_unchecked(from, to, None));
+            }
+        }
+    }
+
+    // Called only for a king moving two files horizontally.
+    fn castling_path(&self, from: Position, to: Position) -> Result<(), &'static str> {
         let color = self.active_color();
         let rights = &self.castling_rights;
         let (rank, short, long) = match color {
@@ -116,19 +125,93 @@ impl Board {
             Color::Black => (7, rights.black_kingside, rights.black_queenside),
         };
         let square = |file| Position::new_unchecked(file, rank);
-        if from != square(4) || (!short && !long) || self.is_square_attacked(from, color.opposite())
-        {
-            return;
+        if from != square(4) {
+            return Err("king is off its starting square");
         }
-        for (allowed, rook, through, dest) in [(short, 7, 5, 6), (long, 0, 3, 2)] {
-            if allowed
-                && self.get_piece(square(rook)) == Some(Piece::new(Rook, color))
-                && (rook.min(4) + 1..rook.max(4)).all(|file| self.get_piece(square(file)).is_none())
-                && !self.is_square_attacked(square(through), color.opposite())
-                && !self.is_square_attacked(square(dest), color.opposite())
-            {
-                moves.push(Move::new_unchecked(from, square(dest), None));
+        let (allowed, rook, through) = if to.file == 6 {
+            (short, 7, 5)
+        } else {
+            (long, 0, 3)
+        };
+        if !allowed {
+            return Err("rights lost");
+        }
+        if self.get_piece(square(rook)) != Some(Piece::new(Rook, color)) {
+            return Err("rook missing");
+        }
+        if (rook.min(4) + 1..rook.max(4)).any(|file| self.get_piece(square(file)).is_some()) {
+            return Err("path blocked");
+        }
+        if self.is_square_attacked(from, color.opposite()) {
+            return Err("king is in check");
+        }
+        if self.is_square_attacked(square(through), color.opposite()) {
+            return Err("king would cross an attacked square");
+        }
+        if self.is_square_attacked(to, color.opposite()) {
+            return Err("destination is attacked");
+        }
+        Ok(())
+    }
+
+    /// Explain a rejected move without making another legality decision.
+    pub(super) fn illegal_move_reason(&self, mv: Move, kind: PieceType) -> String {
+        let Move { from, to, .. } = mv;
+        if kind == King && mv.is_castling() {
+            if let Err(reason) = self.castling_path(from, to) {
+                let side = if to.file > from.file {
+                    "kingside"
+                } else {
+                    "queenside"
+                };
+                return format!("castling {side} not available: {reason}");
             }
         }
+        if self.pseudo_legal_moves().contains(&mv) {
+            return "king would be in check".into();
+        }
+        if self.get_piece(to).is_some_and(|p| p.piece_type == King) {
+            return "cannot capture the king".into();
+        }
+        let df = to.file as i8 - from.file as i8;
+        let dr = to.rank as i8 - from.rank as i8;
+        let straight = df == 0 || dr == 0;
+        let diagonal = df.abs() == dr.abs();
+        let ray = match kind {
+            Pawn => {
+                let (step, start) = if self.active_color() == Color::White {
+                    (1, 1)
+                } else {
+                    (-1, 6)
+                };
+                if dr == step && df.abs() == 1 && self.get_piece(to).is_none() {
+                    return format!("no piece to capture on {to}");
+                }
+                let push = df == 0 && (dr == step || (dr == 2 * step && from.rank == start));
+                if push && self.get_piece(to).is_some() {
+                    return "pawn cannot capture forward".into();
+                }
+                push
+            }
+            Bishop => diagonal,
+            Rook => straight,
+            Queen => straight || diagonal,
+            Knight | King => false,
+        };
+        if ray {
+            let mut pos = from;
+            while let Some(next) = offset(pos, df.signum(), dr.signum()) {
+                if next == to {
+                    break;
+                }
+                if let Some(piece) = self.get_piece(next) {
+                    let blocker = format!("{:?}", piece.piece_type).to_lowercase();
+                    return format!("path from {from} to {to} blocked by {blocker} on {next}");
+                }
+                pos = next;
+            }
+        }
+        let name = format!("{kind:?}").to_lowercase();
+        format!("{name} cannot move from {from} to {to}")
     }
 }

@@ -65,8 +65,8 @@ pub enum ChronologyError {
 /// Supply rows in ascending protocol ply order, starting at 1, as returned by
 /// `crate::storage::Database::get_moves_for_game`. Gaps, duplicates, unsorted
 /// input, and row/payload mismatches are errors; there is no timestamp or ID fallback.
-/// Hashes must match the post-move board exactly. Application uses the existing
-/// chess engine and does not guarantee full chess legality or king safety.
+/// Replay checks move legality and king safety through the chess engine.
+/// Hashes must match the post-move board exactly.
 pub fn rebuild_chronology(
     game_id: &str,
     rows: &[StoredMove],
