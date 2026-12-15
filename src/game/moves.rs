@@ -222,26 +222,43 @@ impl<'a> MoveProcessor<'a> {
         game_id: &str,
     ) -> MoveResult<Vec<MoveHistoryEntry>> {
         let loaded = load_chronology(self.game_ops.database, game_id)?;
+        self.analyze_history(&loaded)
+    }
+
+    /// Keep the displayed result and annotations on the same database snapshot.
+    pub fn state_with_history(
+        &self,
+        game_id: &str,
+    ) -> MoveResult<(super::GameState, Vec<MoveHistoryEntry>)> {
+        let loaded = load_chronology(self.game_ops.database, game_id)?;
+        let history = self.analyze_history(&loaded)?;
+        Ok((self.game_ops.state_from_chronology(loaded)?, history))
+    }
+
+    fn analyze_history(
+        &self,
+        loaded: &super::ops::LoadedChronology,
+    ) -> MoveResult<Vec<MoveHistoryEntry>> {
         let mut history = Vec::new();
         let mut board = Board::new();
-        for ((move_message, chess_move), row) in loaded
+        for ((move_message, &chess_move), row) in loaded
             .chronology
             .moves
-            .into_iter()
-            .zip(loaded.chronology.history)
-            .zip(loaded.rows)
+            .iter()
+            .zip(&loaded.chronology.history)
+            .zip(&loaded.rows)
         {
             let old_board = board.clone();
             board.make_move(chess_move)?;
             let info = self.analyze_move(&old_board, &board, chess_move)?;
             history.push(MoveHistoryEntry {
                 move_number: move_message.ply,
-                notation: move_message.chess_move,
+                notation: move_message.chess_move.clone(),
                 timestamp: row.created_at,
                 is_capture: info.is_capture,
                 is_check: info.is_check,
                 is_checkmate: info.is_checkmate,
-                board_hash: move_message.board_state_hash,
+                board_hash: move_message.board_state_hash.clone(),
             });
         }
 

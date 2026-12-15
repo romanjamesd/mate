@@ -170,6 +170,13 @@ impl<'a> GameOps<'a> {
     /// Reconstruct board state from move history
     pub fn reconstruct_game_state(&self, game_id: &str) -> GameOpsResult<GameState> {
         let loaded = load_chronology(self.database, game_id)?;
+        self.state_from_chronology(loaded)
+    }
+
+    pub(super) fn state_from_chronology(
+        &self,
+        loaded: LoadedChronology,
+    ) -> GameOpsResult<GameState> {
         let game = loaded.game;
         let outcome = loaded.chronology.outcome();
         let board = loaded.chronology.board;

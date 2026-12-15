@@ -582,7 +582,7 @@ async fn main() -> Result<()> {
                     (result, "games")
                 }
 
-                Commands::Board { game_id } => {
+                Commands::Board { game_id, legal } => {
                     if let Some(ref id) = game_id {
                         info!(
                             "Chess command lifecycle: Starting board display for game: {}",
@@ -596,7 +596,7 @@ async fn main() -> Result<()> {
                         debug!("Retrieving board state for most recent active game");
                     }
 
-                    let result = app.handle_board(game_id).await;
+                    let result = app.handle_board_with_options(game_id, legal).await;
 
                     match &result {
                         Ok(()) => {

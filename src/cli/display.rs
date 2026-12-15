@@ -1,5 +1,5 @@
-use crate::chess::{Board, Color};
-use crate::game::GameRecord;
+use crate::chess::{Board, BoardOutcome, Color};
+use crate::game::{GameOutcome, GameRecord, MoveHistoryEntry};
 use crate::storage::models::GameStatus;
 use std::io::{self, Write};
 
@@ -385,6 +385,33 @@ pub fn display_move_history(history: &[String], current_move: u32) {
 
     println!("└──────┴─────────┴─────────┘");
     println!("Current move: {}", current_move);
+}
+
+pub fn display_outcome(outcome: GameOutcome, my_color: Color) {
+    match outcome {
+        GameOutcome::Board(BoardOutcome::Checkmate { winner }) if winner == my_color => {
+            println!("Checkmate — you won!")
+        }
+        GameOutcome::Board(BoardOutcome::Checkmate { .. }) => println!("Checkmate — you lost"),
+        draw => println!("{draw}"),
+    }
+}
+
+pub fn display_analyzed_history(history: &[MoveHistoryEntry]) {
+    let moves: Vec<_> = history
+        .iter()
+        .map(|entry| {
+            let suffix = if entry.is_checkmate {
+                "#"
+            } else if entry.is_check {
+                "+"
+            } else {
+                ""
+            };
+            format!("{}{suffix}", entry.notation)
+        })
+        .collect();
+    display_move_history(&moves, history.len() as u32);
 }
 
 /// Display game status with color coding

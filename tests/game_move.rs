@@ -72,10 +72,14 @@ async fn pending_messages(app: &App) -> usize {
 }
 
 async fn cli_move(dir: &TempDir, game_id: &str, notation: &str) -> std::process::Output {
+    cli_command(dir, &["move", notation, "--game-id", game_id]).await
+}
+
+async fn cli_command(dir: &TempDir, args: &[&str]) -> std::process::Output {
     timeout(
         Duration::from_secs(20),
         tokio::process::Command::new(env!("CARGO_BIN_EXE_mate"))
-            .args(["move", notation, "--game-id", game_id])
+            .args(args)
             .env("MATE_DATA_DIR", dir.path())
             .env("MATE_CONFIG_DIR", dir.path().join("config"))
             .env("RUST_LOG", "error")
@@ -1073,4 +1077,122 @@ async fn connection_write_failures_keep_their_wire_type() {
         ),
         "{error:?}"
     );
+}
+
+#[allow(dead_code)]
+#[path = "common/test_helpers.rs"]
+mod test_helpers;
+
+async fn cli_text(dir: &TempDir, args: &[&str]) -> String {
+    let output = cli_command(dir, args).await;
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[tokio::test]
+async fn cli_rules_illegal_move() {
+    let (app, dir) = test_app().await;
+    let id = seed_active_game(&app, "peer", "127.0.0.1:1");
+    let output = cli_move(&dir, &id, "g1g3").await;
+    assert_cli_failure_without_success(
+        &output,
+        "Illegal move 'g1g3': knight cannot move from g1 to g3",
+    );
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.lines().any(|line| ["e2e4", "e7e8q", "O-O", "O-O-O"]
+            .iter()
+            .all(|s| line.contains(s))),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn cli_rules_legal_moves() {
+    let (app, dir) = test_app().await;
+    let id = seed_active_game(&app, "peer", "127.0.0.1:1");
+    let board = cli_text(&dir, &["board", "--game-id", &id, "--legal"]).await;
+    let moves = board
+        .lines()
+        .find_map(|l| l.strip_prefix("Legal moves: "))
+        .unwrap();
+    assert_eq!(moves.split_whitespace().count(), 20);
+    assert!(moves.contains("e2e4"));
+}
+
+async fn acknowledged_line(line: &[&str], last: &str) -> (TempDir, String, String) {
+    let (app, dir) = test_app().await;
+    let opponent = Arc::new(Identity::generate().unwrap());
+    let (listener, address) = listener().await;
+    let id = seed_active_game(&app, opponent.peer_id().as_str(), &address);
+    test_helpers::play(&app.database, &id, line, app.peer_id());
+    let signer = opponent.clone();
+    let task = spawn_mock(
+        listener,
+        vec![serve(&opponent, move |mv| reply(&signer, ack_for(mv)))],
+    );
+    let text = cli_text(&dir, &["move", last, "--game-id", &id]).await;
+    mock_received(task).await;
+    (dir, id, text)
+}
+
+#[tokio::test]
+async fn cli_rules_check() {
+    let (dir, id, text) = acknowledged_line(&["e2e4", "f7f6"], "d1h5").await;
+    let board = cli_text(&dir, &["board", "--game-id", &id]).await;
+    let history = cli_text(&dir, &["history", "--game-id", &id]).await;
+    assert!(text.contains("Check!") && board.contains("Check!") && history.contains("d1h5+"));
+}
+
+#[tokio::test]
+async fn cli_rules_mate() {
+    let (dir, id, text) =
+        acknowledged_line(&["e2e4", "e7e5", "d1h5", "b8c6", "f1c4", "g8f6"], "h5f7").await;
+    let board = cli_text(&dir, &["board", "--game-id", &id]).await;
+    let history = cli_text(&dir, &["history", "--game-id", &id]).await;
+    assert!(text.contains("Capture.") && history.contains("h5f7#"));
+    for output in [text, board, history] {
+        assert!(
+            output.contains("Checkmate — you won!")
+                && !output.contains("Check!")
+                && !output.contains("Waiting for opponent")
+                && !output.contains("your turn"),
+            "{output}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cli_rules_draw() {
+    let mut line = vec!["e2e3"];
+    line.extend(["g8f6", "g1f3", "f6g8", "f3g1"].repeat(4));
+    let last = line.pop().unwrap();
+    let (dir, id, text) = acknowledged_line(&line, last).await;
+    for output in [
+        text,
+        cli_text(&dir, &["board", "--game-id", &id]).await,
+        cli_text(&dir, &["history", "--game-id", &id]).await,
+    ] {
+        assert!(
+            output.contains("Draw by fivefold repetition")
+                && !output.contains("Waiting for opponent"),
+            "{output}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cli_rules_loss() {
+    let (app, dir) = test_app().await;
+    let id = seed_active_game(&app, "peer", "127.0.0.1:1");
+    test_helpers::play(
+        &app.database,
+        &id,
+        &["f2f3", "e7e5", "g2g4", "d8h4"],
+        app.peer_id(),
+    );
+    for command in ["board", "history"] {
+        let text = cli_text(&dir, &[command, "--game-id", &id]).await;
+        assert!(text.contains("Checkmate — you lost"), "{text}");
+    }
 }
