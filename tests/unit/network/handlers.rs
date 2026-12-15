@@ -1035,6 +1035,40 @@ fn dispatch_move_retries_are_historical_authenticated_and_leave_activity_unchang
 }
 
 #[test]
+fn dispatch_move_declines_illegal_knight_move_without_writes() {
+    let db = test_db();
+    let id = seed_active_game(&db, "peer-a");
+    let mut mv = crate::common::test_helpers::next_move(&db, &id, "e2e4");
+    mv.chess_move = "g1g3".into();
+    assert_declined_unchanged(&db, "peer-a", mv, "illegal move g1g3");
+}
+
+#[test]
+fn dispatch_move_acks_checkmate_and_identical_retry() {
+    use crate::common::test_helpers::{next_move, play};
+    use mate::storage::models::GameResult;
+
+    let db = test_db();
+    let id = seed_active_game(&db, "peer-a");
+    play(
+        &db,
+        &id,
+        &["e2e4", "e7e5", "d1h5", "b8c6", "f1c4", "g8f6"],
+        "test-peer-handlers",
+    );
+    let mate = next_move(&db, &id, "h5f7");
+    let send = || dispatch(&db, "peer-a", Message::Move(mate.clone())).unwrap();
+    assert_move_ack(send(), &mate);
+    let game = db.get_game(&id).unwrap();
+    assert_eq!(game.status, GameStatus::Completed);
+    assert_eq!(game.result, Some(GameResult::Loss));
+
+    let before = move_snapshot(&db, &id);
+    assert_move_ack(send(), &mate);
+    assert_eq!(move_snapshot(&db, &id), before);
+}
+
+#[test]
 fn dispatch_move_rejects_conflicts_gaps_wrong_turn_hash_and_application() {
     use crate::common::test_helpers::next_move;
     let db = test_db();
@@ -1048,7 +1082,7 @@ fn dispatch_move_rejects_conflicts_gaps_wrong_turn_hash_and_application() {
     assert_declined_unchanged(&db, "peer-a", bad, "board hash mismatch");
     let mut bad = first.clone();
     bad.chess_move = "e3e4".into();
-    assert_declined_unchanged(&db, "peer-a", bad, "failed to apply move");
+    assert_declined_unchanged(&db, "peer-a", bad, "illegal move e3e4");
     let mut bad = first.clone();
     bad.chess_move = "invalid".into();
     // Format validation is handled by dispatch before invoking the commit core.

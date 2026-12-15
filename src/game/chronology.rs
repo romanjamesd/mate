@@ -40,6 +40,12 @@ pub enum MoveCommitError {
     WrongTurn { expected: Color },
     #[error("failed to apply move: {0}")]
     Apply(#[source] ChessError),
+    #[error("illegal move {notation}: {source}")]
+    Illegal {
+        notation: String,
+        #[source]
+        source: ChessError,
+    },
     #[error("board state hash mismatch")]
     HashMismatch,
     #[error("move sequence exhausted")]
@@ -64,6 +70,7 @@ impl MoveCommitError {
             Self::Gap { expected, got } => format!("ply gap: expected {expected}, got {got}"),
             Self::WrongTurn { .. } => "not your turn".into(),
             Self::Apply(_) => "failed to apply move".into(),
+            Self::Illegal { notation, .. } => format!("illegal move {notation}"),
             Self::HashMismatch => "board hash mismatch".into(),
             Self::SequenceExhausted => "move sequence exhausted".into(),
             Self::CorruptHistory(_) => "stored move history is invalid".into(),
@@ -159,10 +166,12 @@ pub fn commit_move(
                 }
                 let chess_move = ChessMove::from_str_with_color(&mv.chess_move, active)
                     .map_err(MoveCommitError::Apply)?;
-                chronology
-                    .board
-                    .make_move(chess_move)
-                    .map_err(MoveCommitError::Apply)?;
+                chronology.board.make_move(chess_move).map_err(|source| {
+                    MoveCommitError::Illegal {
+                        notation: mv.chess_move.trim().to_owned(),
+                        source,
+                    }
+                })?;
                 if hash_board_state(&chronology.board) != mv.board_state_hash {
                     return Err(MoveCommitError::HashMismatch);
                 }
@@ -488,7 +497,7 @@ mod tests {
         bad.chess_move = "e3e4".into();
         assert!(matches!(
             unchanged(&db, &game.id, || commit_move(&db, &game.id, &bad, local())),
-            MoveCommitError::Apply(_)
+            MoveCommitError::Illegal { .. }
         ));
         for status in [
             GameStatus::Pending,
