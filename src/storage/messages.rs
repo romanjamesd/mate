@@ -99,7 +99,7 @@ impl Database {
             params![mv.game_id, mv.ply, content, signature, sender_peer_id, now],
         ).map_err(|e| match e {
             rusqlite::Error::SqliteFailure(ref error, _)
-                if matches!(error.extended_code,
+                if matches!(error.extended_code.get(),
                     rusqlite::ffi::SQLITE_CONSTRAINT_CHECK | rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE) =>
             {
                 StorageError::constraint_violation("messages", "ply", e.to_string())
@@ -426,7 +426,7 @@ mod tests {
         assert!(
             matches!(Database::insert_move_on(&conn, &missing_game, "sig", "peer"),
             Err(StorageError::ConnectionFailed(rusqlite::Error::SqliteFailure(code, _)))
-            if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY)
+            if code.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY)
         );
         conn.execute_batch(
             "CREATE TRIGGER reject_move BEFORE INSERT ON messages
@@ -437,7 +437,7 @@ mod tests {
         assert!(
             matches!(Database::insert_move_on(&conn, &third, "sig", "peer"),
             Err(StorageError::ConnectionFailed(rusqlite::Error::SqliteFailure(code, _)))
-            if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER)
+            if code.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER)
         );
     }
 

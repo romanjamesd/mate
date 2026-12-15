@@ -217,9 +217,7 @@ impl Board {
         }
 
         // White pawns on rank 1
-        for file in 0..8 {
-            self.squares[1][file] = Some(Piece::new(PieceType::Pawn, Color::White));
-        }
+        self.squares[1].fill(Some(Piece::new(PieceType::Pawn, Color::White)));
 
         // Set up black pieces (rank 6 and 7)
         let black_back_rank = [
@@ -238,9 +236,7 @@ impl Board {
         }
 
         // Black pawns on rank 6
-        for file in 0..8 {
-            self.squares[6][file] = Some(Piece::new(PieceType::Pawn, Color::Black));
-        }
+        self.squares[6].fill(Some(Piece::new(PieceType::Pawn, Color::Black)));
     }
 
     /// Create a board from a FEN (Forsyth-Edwards Notation) string
@@ -638,8 +634,7 @@ impl Board {
             result.push_str(&format!("{rank_number} "));
 
             // Display each file from a to h
-            for file in 0..8 {
-                let piece = self.squares[display_rank][file];
+            for (file, piece) in self.squares[display_rank].iter().enumerate() {
                 let symbol = match piece {
                     Some(piece) => piece.to_string(),
                     None => ".".to_string(),
