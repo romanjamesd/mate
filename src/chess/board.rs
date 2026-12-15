@@ -472,16 +472,9 @@ impl Board {
         // Step 4.7: Parse Halfmove Clock (Field 5)
         let halfmove_clock = halfmove_str.parse::<u16>().map_err(|e| {
             ChessError::InvalidFen(format!(
-                "Invalid halfmove clock '{halfmove_str}' (must be a non-negative integer): {e}"
+                "Invalid halfmove clock '{halfmove_str}' (expected 0 through 65535): {e}"
             ))
         })?;
-
-        // Validate reasonable range for halfmove clock (0-100 is typical)
-        if halfmove_clock > 100 {
-            return Err(ChessError::InvalidFen(format!(
-                "Halfmove clock {halfmove_clock} is unusually high (typically 0-100, max 50 for 50-move rule)"
-            )));
-        }
 
         // Step 4.8: Parse Fullmove Number (Field 6)
         let fullmove_number = fullmove_str.parse::<u16>().map_err(|e| {
@@ -524,6 +517,13 @@ impl Board {
     /// Converts the current board state to FEN notation
     /// Returns a string in standard FEN format with 6 space-separated fields
     pub fn to_fen(&self) -> String {
+        let position = self.fen_position();
+        let halfmove = self.halfmove_clock;
+        let fullmove = self.fullmove_number;
+        format!("{position} {halfmove} {fullmove}")
+    }
+
+    pub(super) fn fen_position(&self) -> String {
         let piece_placement = self.generate_piece_placement();
         let active_color = match self.active_color {
             Color::White => "w",
@@ -534,12 +534,7 @@ impl Board {
             Some(pos) => pos.to_string(),
             None => "-".to_string(),
         };
-        let halfmove = self.halfmove_clock;
-        let fullmove = self.fullmove_number;
-
-        format!(
-            "{piece_placement} {active_color} {castling_rights} {en_passant} {halfmove} {fullmove}"
-        )
+        format!("{piece_placement} {active_color} {castling_rights} {en_passant}")
     }
 
     /// Generate the piece placement portion of FEN notation
@@ -783,7 +778,7 @@ impl Board {
             self.halfmove_clock = 0;
         } else {
             // Increment halfmove clock
-            self.halfmove_clock += 1;
+            self.halfmove_clock = self.halfmove_clock.saturating_add(1);
         }
 
         // Update fullmove number (increments after Black's move)

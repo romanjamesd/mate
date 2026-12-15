@@ -7,6 +7,7 @@ pub mod fen;
 pub mod move_application;
 pub mod movegen;
 pub mod moves;
+pub mod outcome;
 pub mod perft;
 pub mod piece;
 pub mod piece_type;
