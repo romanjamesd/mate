@@ -132,10 +132,10 @@ pub struct Board {
     halfmove_clock: u16,
 
     /// Castling rights for both players
-    castling_rights: CastlingRights,
+    pub(super) castling_rights: CastlingRights,
 
     /// En passant target square (if available)
-    en_passant_target: Option<Position>,
+    pub(super) en_passant_target: Option<Position>,
 }
 
 impl Board {
@@ -710,10 +710,9 @@ impl Board {
         }
 
         // Handle special moves detection and validation
-        let is_capture = self.get_piece(mv.to).is_some();
         let is_pawn_move = source_piece.piece_type == PieceType::Pawn;
-        let is_castling = self.detect_castling_move(&mv, &source_piece)?;
-        let is_en_passant = self.detect_en_passant_move(&mv, &source_piece)?;
+        self.validate_castling_move(&mv, &source_piece)?;
+        self.validate_en_passant_move(&mv, &source_piece)?;
 
         // Handle pawn promotion validation
         if let Some(_promotion_piece) = mv.promotion {
@@ -749,6 +748,19 @@ impl Board {
             }
         }
 
+        self.apply_move_unchecked(mv)
+    }
+
+    /// Skip move legality checks. Special moves can still fail on inconsistent boards.
+    pub(super) fn apply_move_unchecked(&mut self, mv: Move) -> Result<(), ChessError> {
+        let source_piece = self
+            .get_piece(mv.from)
+            .expect("move requires a source piece");
+        let is_capture = self.get_piece(mv.to).is_some();
+        let is_pawn_move = source_piece.piece_type == PieceType::Pawn;
+        let is_castling = source_piece.piece_type == PieceType::King && mv.is_castling();
+        let is_en_passant = is_pawn_move && self.matches_en_passant(&mv);
+
         // Update castling rights before applying move
         self.update_castling_rights(&mv, &source_piece);
 
@@ -782,26 +794,8 @@ impl Board {
         Ok(())
     }
 
-    /// Placeholder for legal move validation
-    /// Returns true for all moves (to be implemented in future phases)
-    pub fn is_legal_move(&self, _mv: Move) -> bool {
-        // TODO: Implement comprehensive legal move validation including:
-        // - Piece-specific movement rules
-        // - Check detection and prevention
-        // - Castling legality (king/rook not moved, no pieces between, not in check)
-        // - En passant legality (pawn just moved two squares)
-        // - Pin detection and handling
-        true
-    }
-
-    /// Detect if a move is a castling move
-    fn detect_castling_move(&self, mv: &Move, piece: &Piece) -> Result<bool, ChessError> {
-        if piece.piece_type != PieceType::King {
-            return Ok(false);
-        }
-
-        // Check if king moves exactly 2 squares horizontally
-        if mv.from.rank == mv.to.rank && mv.from.file.abs_diff(mv.to.file) == 2 {
+    fn validate_castling_move(&self, mv: &Move, piece: &Piece) -> Result<(), ChessError> {
+        if piece.piece_type == PieceType::King && mv.is_castling() {
             // Validate castling move is on the correct rank
             let expected_rank = match self.active_color {
                 Color::White => 0, // rank 1
@@ -822,31 +816,18 @@ impl Board {
                     "Castling king must start from e-file".to_string(),
                 ));
             }
-
-            return Ok(true);
         }
-
-        Ok(false)
+        Ok(())
     }
 
-    /// Detect if a move is an en passant move
-    fn detect_en_passant_move(&self, mv: &Move, piece: &Piece) -> Result<bool, ChessError> {
-        if piece.piece_type != PieceType::Pawn {
-            return Ok(false);
-        }
-
-        // Check if there's an en passant target available
-        let en_passant_target = match self.en_passant_target {
-            Some(target) => target,
-            None => return Ok(false), // No en passant available
-        };
-
-        // Check if pawn moves diagonally to the en passant target square
-        if mv.to == en_passant_target
-            && mv.from.file != mv.to.file
-            && mv.from.rank.abs_diff(mv.to.rank) == 1
+    fn matches_en_passant(&self, mv: &Move) -> bool {
+        self.en_passant_target == Some(mv.to)
+            && mv.is_en_passant_candidate()
             && self.get_piece(mv.to).is_none()
-        {
+    }
+
+    fn validate_en_passant_move(&self, mv: &Move, piece: &Piece) -> Result<(), ChessError> {
+        if piece.piece_type == PieceType::Pawn && self.matches_en_passant(mv) {
             // Validate the move direction
             let expected_direction = match self.active_color {
                 Color::White => 1,  // white pawns move up (increasing rank)
@@ -859,11 +840,8 @@ impl Board {
                     "Pawn moving in wrong direction".to_string(),
                 ));
             }
-
-            return Ok(true);
         }
-
-        Ok(false)
+        Ok(())
     }
 
     /// Apply a standard (non-special) move

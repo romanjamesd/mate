@@ -9,6 +9,7 @@ pub use self::position::Position;
 mod attacks;
 mod board;
 mod error;
+mod movegen;
 mod moves;
 mod piece;
 mod position;
