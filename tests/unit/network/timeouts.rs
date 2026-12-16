@@ -106,7 +106,7 @@ impl AsyncWrite for NeverWriteStream {
 /// - Verify read operation times out within expected timeframe
 /// - Test that timeout errors are properly reported
 /// - Verify connection state after timeout
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_read_timeout_enforcement() {
     // Configure a short read timeout for testing
     let read_timeout = Duration::from_millis(100); // 100ms timeout
@@ -118,8 +118,8 @@ async fn test_read_timeout_enforcement() {
     // Create a stream that never provides data
     let mut never_read_stream = NeverReadStream::new();
 
-    // Record the start time to verify timeout timing
-    let start_time = std::time::Instant::now();
+    // Record the start time using Tokio's paused clock to verify timeout timing deterministically
+    let start_time = tokio::time::Instant::now();
 
     // Attempt to read a message - this should timeout
     let result = framed_message
@@ -178,7 +178,7 @@ async fn test_read_timeout_enforcement() {
     );
 
     // Test with default timeout method as well
-    let start_time = std::time::Instant::now();
+    let start_time = tokio::time::Instant::now();
     let result = framed_message
         .read_message_with_default_timeout(&mut never_read_stream)
         .await;
@@ -213,7 +213,7 @@ async fn test_read_timeout_enforcement() {
 /// - Verify write operation times out within expected timeframe  
 /// - Test that timeout errors are properly reported
 /// - Verify connection state after timeout
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_write_timeout_enforcement() {
     use mate::crypto::Identity;
     use mate::messages::{Message, SignedEnvelope};
@@ -234,8 +234,8 @@ async fn test_write_timeout_enforcement() {
     // Create a stream that never accepts writes
     let mut never_write_stream = NeverWriteStream::new();
 
-    // Record the start time to verify timeout timing
-    let start_time = std::time::Instant::now();
+    // Record the start time using Tokio's paused clock to verify timeout timing deterministically
+    let start_time = tokio::time::Instant::now();
 
     // Attempt to write a message - this should timeout
     let result = framed_message
